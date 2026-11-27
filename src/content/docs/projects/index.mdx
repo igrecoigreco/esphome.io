@@ -1,15 +1,362 @@
----
-description: "Install ready-made projects directly on your device."
-title: "Ready-Made Projects"
----
+substitutions:
+  device_name: "pannello-cassa"
+  friendly_name: "Pannello Cassa"
 
-import ReadyMadeProjects from "@components/ReadyMadeProjects.astro";
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  min_version: 2025.11.0 #
 
-<span id="ready_made_projects"></span>
+esp32:
+  board: esp32-s3-devkitc-1 #
+  variant: esp32s3 #
+  flash_size: 16MB #
+  cpu_frequency: 240MHz #
+  framework:
+    type: esp-idf #
 
-Unleash the potential of your device by installing ready-made ESPHome
-projects from this page. Connect your device to your PC, a few clicks in the browser
-and your ESPHome device is ready to do its magic - as a Bluetooth proxy or a media player.
-No programming or other software required.
+psram:
+  mode: octal #
+  speed: 80MHz #
 
-<ReadyMadeProjects />
+wifi:
+  ssid: !secret wifi_ssid #
+  password: !secret wifi_password #
+  ap:
+    ssid: "${friendly_name} Fallback"
+    password: !secret ap_password
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+logger:
+  baud_rate: 0 # Libera la seriale per evitare rallentamenti
+
+# ==========================================================
+# HARDWARE SPECIFICO WAVESHARE ESP32-S3-TOUCH-LCD-7B
+# ==========================================================
+i2c:
+  sda: 8
+  scl: 9
+  scan: false
+
+waveshare_io_ch32v003:
+  - id: waveshare_io_hub #
+
+output:
+  - platform: waveshare_io_ch32v003
+    waveshare_io_ch32v003_id: waveshare_io_hub
+    id: backlight_pwm
+
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    name: "Retroilluminazione Schermo"
+    id: lcd_backlight
+    restore_mode: ALWAYS_ON
+
+display:
+  - platform: mipi_rgb #
+    model: RPI #
+    id: main_display
+    dimensions:
+      width: 1024 #
+      height: 600 #
+    pclk_frequency: 30MHz #
+    pclk_pin: 7
+    hsync_pin: 46
+    vsync_pin: 3
+    de_pin: 5
+    data_pins:
+      red: [1, 2, 42, 41, 40]
+      green: [39, 0, 45, 48, 47, 21]
+      blue: [14, 38, 18, 17, 10]
+    reset_pin:
+      waveshare_io_ch32v003: waveshare_io_hub
+      number: 3
+    enable_pin:
+      waveshare_io_ch32v003: waveshare_io_hub
+      number: 6
+
+touchscreen:
+  - platform: gt911 #
+    id: main_touch
+    interrupt_pin: 4
+    reset_pin:
+      waveshare_io_ch32v003: waveshare_io_hub
+      number: 1
+    on_touch:
+      - light.turn_on: lcd_backlight
+
+# ==========================================================
+# ORA, SENSORI E ENTITÀ DA HOME ASSISTANT
+# ==========================================================
+time:
+  - platform: homeassistant
+    id: ha_time
+    on_time:
+      - seconds: 0
+        minutes: "*"
+        then:
+          - lvgl.label.update:
+              id: lbl_clock
+              text: !lambda |-
+                char buf[16];
+                auto now = id(ha_time).now();
+                if (now.is_valid()) {
+                  strftime(buf, sizeof(buf), "%H:%M", &now.to_c_tm());
+                } else {
+                  strcpy(buf, "--:--");
+                }
+                return buf;
+          - lvgl.label.update:
+              id: lbl_date
+              text: !lambda |-
+                char buf[32];
+                auto now = id(ha_time).now();
+                if (now.is_valid()) {
+                  strftime(buf, sizeof(buf), "%d/%m/%Y", &now.to_c_tm());
+                } else {
+                  strcpy(buf, "In attesa...");
+                }
+                return buf;
+
+sensor:
+  # Segnale Wi-Fi
+  - platform: wifi_signal
+    name: "Segnale WiFi"
+    id: wifi_dbm
+    update_interval: 30s
+    on_value:
+      - lvgl.label.update:
+          id: lbl_wifi
+          text: !lambda |-
+            char buf[24];
+            snprintf(buf, sizeof(buf), "WiFi: %.0f dBm", x);
+            return buf;
+
+  # Temperatura esterna (dal meteo HA)
+  - platform: homeassistant
+    id: ext_temp
+    entity_id: weather.forecast_casa # <-- CAMBIA CON LA TUA ENTITÀ
+    attribute: temperature
+    on_value:
+      - lvgl.label.update:
+          id: lbl_meteo_temp
+          text: !lambda |-
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%.1f °C", x);
+            return buf;
+
+  # Temperatura interna attuale (dal termostato/clima HA)
+  - platform: homeassistant
+    id: int_temp
+    entity_id: climate.clima_negozio # <-- CAMBIA CON LA TUA ENTITÀ
+    attribute: current_temperature
+    on_value:
+      - lvgl.label.update:
+          id: lbl_clima_curr
+          text: !lambda |-
+            char buf[24];
+            snprintf(buf, sizeof(buf), "Attuale: %.1f °C", x);
+            return buf;
+
+  # Temperatura target impostata
+  - platform: homeassistant
+    id: target_temp
+    entity_id: climate.clima_negozio # <-- CAMBIA CON LA TUA ENTITÀ
+    attribute: temperature
+    on_value:
+      - lvgl.label.update:
+          id: lbl_clima_target
+          text: !lambda |-
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%.1f °C", x);
+            return buf;
+
+text_sensor:
+  # Stato meteo (soleggiato, pioggia, ecc.)
+  - platform: homeassistant
+    id: weather_cond
+    entity_id: weather.forecast_casa # <-- CAMBIA CON LA TUA ENTITÀ
+    on_value:
+      - lvgl.label.update:
+          id: lbl_meteo_cond
+          text: !lambda "return x;"
+
+binary_sensor:
+  # Sincronizzazione stato Luci
+  - platform: homeassistant
+    id: luce_cassa_state
+    entity_id: light.luce_cassa # <-- CAMBIA CON LA TUA ENTITÀ
+    on_state:
+      - lvgl.widget.update:
+          id: btn_luce_cassa
+          state:
+            checked: !lambda "return x;"
+
+  - platform: homeassistant
+    id: luce_sala_state
+    entity_id: light.luce_sala # <-- CAMBIA CON LA TUA ENTITÀ
+    on_state:
+      - lvgl.widget.update:
+          id: btn_luce_sala
+          state:
+            checked: !lambda "return x;"
+
+  # Sincronizzazione stato Presa / Alimentazione Cassa
+  - platform: homeassistant
+    id: pos_cassa_state
+    entity_id: switch.alimentazione_cassa # <-- CAMBIA CON LA TUA ENTITÀ
+    on_state:
+      - lvgl.widget.update:
+          id: btn_cassa_power
+          state:
+            checked: !lambda "return x;"
+
+# ==========================================================
+# INTERFACCIA GRAFICA LVGL (1024x600)
+# ==========================================================
+lvgl:
+  displays:
+    - main_display
+  touchscreens:
+    - main_touch
+  # Spegne lo schermo dopo 5 minuti di inattività (tocca per riaccendere)
+  on_idle:
+    timeout: 300s
+    then:
+      - light.turn_off: lcd_backlight
+
+  theme:
+    button:
+      bg_color: 0x2A3240
+      bg_opa: COVER
+      radius: 14
+      text_color: 0xFFFFFF
+      checked:
+        bg_color: 0xF59E0B # Arancione quando attivo
+        text_color: 0x111827
+
+  pages:
+    - id: home_page
+      bg_color: 0x111827
+      widgets:
+        # --- BARRA SUPERIORE: TITOLO, WIFI, DATA E OROLOGIO ---
+        - obj:
+            x: 0
+            y: 0
+            width: 1024
+            height: 75
+            bg_color: 0x1F2937
+            border_width: 0
+            radius: 0
+            widgets:
+              - label:
+                  text: "POSTAZIONE CASSA"
+                  text_color: 0xF3F4F6
+                  text_font: montserrat_24
+                  align: LEFT_MID
+                  x: 20
+              - label:
+                  id: lbl_wifi
+                  text: "WiFi: -- dBm"
+                  text_color: 0x9CA3AF
+                  text_font: montserrat_18
+                  align: CENTER
+                  x: -40
+              - label:
+                  id: lbl_date
+                  text: "--/--/----"
+                  text_color: 0xD1D5DB
+                  text_font: montserrat_20
+                  align: RIGHT_MID
+                  x: -140
+              - label:
+                  id: lbl_clock
+                  text: "--:--"
+                  text_color: 0x38BDF8
+                  text_font: montserrat_28
+                  align: RIGHT_MID
+                  x: -20
+
+        # --- RIQUADRO 1 (SINISTRA): METEO ---
+        - obj:
+            x: 20
+            y: 95
+            width: 310
+            height: 230
+            bg_color: 0x1F2937
+            border_color: 0x374151
+            border_width: 2
+            radius: 16
+            widgets:
+              - label:
+                  text: "METEO ESTERNO"
+                  text_color: 0x9CA3AF
+                  text_font: montserrat_18
+                  align: TOP_LEFT
+                  x: 10
+                  y: 5
+              - label:
+                  id: lbl_meteo_temp
+                  text: "--.- °C"
+                  text_color: 0x38BDF8
+                  text_font: montserrat_40
+                  align: CENTER
+                  y: -10
+              - label:
+                  id: lbl_meteo_cond
+                  text: "Caricamento..."
+                  text_color: 0xE5E7EB
+                  text_font: montserrat_20
+                  align: BOTTOM_MID
+                  y: -15
+
+        # --- RIQUADRO 2 (CENTRO): CLIMATIZZAZIONE ---
+        - obj:
+            x: 350
+            y: 95
+            width: 330
+            height: 230
+            bg_color: 0x1F2937
+            border_color: 0x374151
+            border_width: 2
+            radius: 16
+            widgets:
+              - label:
+                  text: "CLIMATIZZAZIONE"
+                  text_color: 0x9CA3AF
+                  text_font: montserrat_18
+                  align: TOP_LEFT
+                  x: 10
+                  y: 5
+              - label:
+                  id: lbl_clima_curr
+                  text: "Attuale: --.- °C"
+                  text_color: 0xD1D5DB
+                  text_font: montserrat_18
+                  align: TOP_LEFT
+                  x: 10
+                  y: 35
+              - button:
+                  width: 70
+                  height: 70
+                  align: LEFT_MID
+                  x: 15
+                  y: 25
+                  widgets:
+                    - label:
+                        text: "-"
+                        text_font: montserrat_32
+                        align: CENTER
+                  on_click:
+                    - homeassistant.action:
+                        action: climate.set_temperature
+                        data:
+                          entity_id: climate.clima_negozio # <-- CAMBIA
